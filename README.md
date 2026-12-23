@@ -105,7 +105,69 @@ Client connects: /ws?matchId=demo&since=20
 
 ---
 
-## 3. Local Development (Phase 1)
+## 3. Implemented Progress & File Reference (Phases 1–3)
+
+```text
+Krickbuzz/
+├── .env.example                          # Template for all backend & frontend env vars
+├── .gitignore                            # Excludes node_modules, .env, dist, logs
+├── docker-compose.yml                    # Spins up PostgreSQL 16 (5432) & Redis 7 (6379)
+├── README.md                             # Project HLD, LLD, file map & setup guide
+├── backend/
+│   ├── package.json                      # Backend scripts (dev, build, typecheck, db:*) & deps
+│   ├── tsconfig.json                     # Strict TypeScript config (NodeNext)
+│   ├── prisma/
+│   │   ├── schema.prisma                 # 8 PostgreSQL tables + unique/index constraints
+│   │   └── seed.ts                       # Idempotent upsert for the `demo` match
+│   └── src/
+│       ├── server.ts                     # Entrypoint: creates HTTP server & Pino logger
+│       ├── app.ts                        # Express app: helmet, cors, /api/health, mounts /api/auth
+│       ├── config/
+│       │   ├── env.ts                    # Zod-validated env loader (fails fast on bad config)
+│       │   └── database.ts               # PrismaClient singleton connected to PostgreSQL
+│       ├── middleware/
+│       │   └── auth.middleware.ts        # requireAuth (JWT) & requireRole (fan/admin)
+│       └── modules/
+│           └── auth/
+│               ├── auth.schema.ts        # Zod validation for signup & login
+│               ├── auth.service.ts       # bcrypt hashing, role='fan' enforcement, JWT signing
+│               ├── auth.controller.ts    # HTTP handlers (201/200/400/401/409)
+│               └── auth.routes.ts        # POST /signup, POST /login, GET /me
+└── frontend/
+    ├── index.html                        # Root HTML shell (dark theme)
+    ├── package.json                      # React 18, Vite, Tailwind v4, TanStack Query, Router
+    ├── tsconfig.json                     # Strict TypeScript config (bundler)
+    ├── vite.config.ts                    # Vite + React + Tailwind v4 plugin config
+    └── src/
+        ├── main.tsx                      # Mounts React + QueryClientProvider + BrowserRouter
+        ├── index.css                     # Tailwind CSS v4 import
+        └── App.tsx                       # Initial Phase 1 UI shell
+```
+
+### Phase 1 — Project Foundation
+- `docker-compose.yml`: Runs PostgreSQL 16 (`5432`) and Redis 7 (`6379`) with persistent volumes and healthchecks.
+- `.env.example` & `.env`: Stores `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `GEMINI_API_KEY`, `FRONTEND_URL`, and Vite env vars.
+- `backend/src/config/env.ts`: Validates environment variables at startup using `zod` so the server fails fast on missing config.
+- `backend/src/app.ts`: Configures Express with `helmet`, `cors`, JSON body limit, `GET /api/health`, and mounts feature routers (`/api/auth`).
+- `backend/src/server.ts`: Boots the HTTP server with `pino` structured logging.
+- `frontend/src/main.tsx` & `frontend/src/App.tsx`: Vite + React 18 + TypeScript + Tailwind CSS v4 + TanStack Query + React Router entry.
+
+### Phase 2 — Database (PostgreSQL + Prisma)
+- `backend/prisma/schema.prisma`: Defines all 8 core tables (`users`, `matches`, `balls`, `predictions`, `over_settlements`, `chat_messages`, `commentaries`, `outbox_events`) with uniqueness constraints (`(match_id, seq)`, `(user_id, match_id, innings, over_number)`, `(match_id, innings, over_number)`).
+- `backend/src/config/database.ts`: Exports the `PrismaClient` singleton used by all backend services.
+- `backend/prisma/seed.ts`: Idempotently seeds the `demo` match (`India` vs `Australia`).
+
+### Phase 3 — Authentication
+- `backend/src/modules/auth/auth.schema.ts`: Zod schemas for `signup` and `login` (normalizes email, enforces password length).
+- `backend/src/modules/auth/auth.service.ts`: Hashes passwords with `bcryptjs` (12 rounds), forces `role: 'fan'` on public signup, and signs 7-day JWTs.
+- `backend/src/modules/auth/auth.controller.ts` & `auth.routes.ts`: Exposes `POST /api/auth/signup`, `POST /api/auth/login`, and `GET /api/auth/me`.
+- `backend/src/middleware/auth.middleware.ts`: `requireAuth` (verifies Bearer JWT) and `requireRole(...roles)` (enforces `fan` / `admin` permissions).
+
+**How they connect:** `server.ts` → `app.ts` → `/api/auth` (`auth.routes.ts`) → `auth.controller.ts` → `auth.service.ts` → `database.ts` (Prisma) → PostgreSQL. Protected routes pass through `requireAuth` / `requireRole` before reaching controllers.
+
+---
+
+## 4. Local Development
 
 1. Copy environment variables:
    ```bash
