@@ -227,3 +227,16 @@ HTTP Request ──► server.ts ──► app.ts (helmet, cors, /api/health)
    ```bash
    cd frontend && npm install && npm run dev
    ```
+
+---
+
+## 5. Figma Make Frontend Integration (`src/`)
+
+The Next.js frontend in `src/app/(frontend)/page.tsx` is wired to the backend via `src/lib/api.ts`:
+
+- **Environment & Base URLs**: Uses `NEXT_PUBLIC_API_URL` / `VITE_API_URL` (default `http://localhost:5001`) and `NEXT_PUBLIC_WS_URL` / `VITE_WS_URL` (default `ws://localhost:5001/ws`).
+- **Authentication**: Sign in / Sign up modal (`POST /api/auth/login`, `POST /api/auth/signup`), session hydration (`GET /api/auth/me`), and `Authorization: Bearer <token>` stored in `localStorage`.
+- **Matches, Ball Recovery & WebSocket**: Loads match state (`GET /api/matches`, `GET /api/matches/:id`, `GET /api/matches/:id/balls?since=<seq>`), connects to `/ws?matchId=<id>&since=<lastSeq>`, deduplicates `seq <= lastSeq`, and auto-reconnects on disconnect.
+- **Predictions & Leaderboard**: Submits over-bucket predictions (`0-5`, `6-10`, `11+`) via `POST /api/matches/:id/predictions`, loads user picks (`GET /api/matches/:id/predictions/me`), handles `409` conflicts, and displays live rankings (`GET /api/matches/:id/leaderboard`).
+- **Fan Chat**: Loads history (`GET /api/matches/:id/chat`), sends messages (`POST /api/matches/:id/chat`) with `429`/`422`/`503` handling, and appends live `chat` WebSocket events.
+- **Admin Simulator Controls**: Displays **Start**, **Stop**, and **Step** controls (`POST /api/matches/:id/simulate`) when `user.role === 'admin'`.
