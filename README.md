@@ -105,7 +105,7 @@ Client connects: /ws?matchId=demo&since=20
 
 ---
 
-## 3. Implemented Progress & File Reference (Phases 1–3)
+## 3. Implemented Progress & File Reference (Phases 1–8)
 
 ```text
 Krickbuzz/
@@ -120,19 +120,47 @@ Krickbuzz/
 │   │   ├── schema.prisma                 # 8 PostgreSQL tables + unique/index constraints
 │   │   └── seed.ts                       # Idempotent upsert for the `demo` match
 │   └── src/
-│       ├── server.ts                     # Entrypoint: creates HTTP server & Pino logger
+│       ├── server.ts                     # Entrypoint: HTTP server + attaches WS server & Outbox worker
 │       ├── app.ts                        # Express app: helmet, cors, /api/health, mounts /api/auth
 │       ├── config/
 │       │   ├── env.ts                    # Zod-validated env loader (fails fast on bad config)
-│       │   └── database.ts               # PrismaClient singleton connected to PostgreSQL
+│       │   ├── database.ts               # PrismaClient singleton connected to PostgreSQL
+│       │   └── redis.ts                  # ioredis client + Pub/Sub subscriber factory
 │       ├── middleware/
 │       │   └── auth.middleware.ts        # requireAuth (JWT) & requireRole (fan/admin)
+│       ├── services/
+│       │   └── gemini.service.ts         # Gemini API client (structured JSON chat moderation)
 │       └── modules/
-│           └── auth/
-│               ├── auth.schema.ts        # Zod validation for signup & login
-│               ├── auth.service.ts       # bcrypt hashing, role='fan' enforcement, JWT signing
-│               ├── auth.controller.ts    # HTTP handlers (201/200/400/401/409)
-│               └── auth.routes.ts        # POST /signup, POST /login, GET /me
+│           ├── auth/
+│           │   ├── auth.schema.ts        # Zod validation for signup & login
+│           │   ├── auth.service.ts       # bcrypt hashing, role='fan' enforcement, JWT signing
+│           │   ├── auth.controller.ts    # HTTP handlers (201/200/400/401/409)
+│           │   └── auth.routes.ts        # POST /signup, POST /login, GET /me
+│           ├── matches/
+│               ├── cricket.engine.ts     # Pure cricket rules (overs, run rate, extras, wickets)
+│               ├── matches.service.ts    # Queries matches & balls (since=seq replay)
+│               ├── matches.controller.ts # HTTP handlers for /api/matches & /:id/balls
+│               └── matches.routes.ts     # GET/POST routes for matches, balls, simulate, predictions, leaderboard, chat
+│           ├── simulator/
+│               ├── simulator.service.ts  # Redis lock + atomic Ball/Match/Outbox tx + locks/settles predictions
+│               └── simulator.controller.ts # Admin-only simulate handler (start/stop/step/status)
+│           ├── predictions/
+│               ├── predictions.engine.ts # Pure bucket mapping (0-5, 6-10, 11+) & scoring (10/3/0)
+│               ├── predictions.service.ts # Create, lock on over start, idempotent settlement
+│               └── predictions.controller.ts # POST /predictions & GET /predictions/me
+│           ├── leaderboard/
+│               ├── leaderboard.service.ts # Aggregates points, correct predictions & rank from Postgres
+│               └── leaderboard.controller.ts # GET /leaderboard
+│           └── chat/
+│               ├── chat.service.ts       # Redis rate limit (5/10s), Gemini moderation, Outbox broadcast
+│               └── chat.controller.ts    # GET /chat & POST /chat
+│       ├── websocket/
+│       │   └── server.ts                 # Native `ws` server (/ws?matchId&since), Redis psubscribe & replay
+│       └── workers/
+│           └── outbox.worker.ts          # Polls outbox_events (250ms), publishes to Redis, marks publishedAt
+│   └── tests/
+│       ├── cricket.engine.test.ts        # Vitest unit tests (5/5 passing)
+│       └── predictions.engine.test.ts    # Vitest unit tests (2/2 passing)
 └── frontend/
     ├── index.html                        # Root HTML shell (dark theme)
     ├── package.json                      # React 18, Vite, Tailwind v4, TanStack Query, Router
@@ -163,7 +191,21 @@ Krickbuzz/
 - `backend/src/modules/auth/auth.controller.ts` & `auth.routes.ts`: Exposes `POST /api/auth/signup`, `POST /api/auth/login`, and `GET /api/auth/me`.
 - `backend/src/middleware/auth.middleware.ts`: `requireAuth` (verifies Bearer JWT) and `requireRole(...roles)` (enforces `fan` / `admin` permissions).
 
-**How they connect:** `server.ts` → `app.ts` → `/api/auth` (`auth.routes.ts`) → `auth.controller.ts` → `auth.service.ts` → `database.ts` (Prisma) → PostgreSQL. Protected routes pass through `requireAuth` / `requireRole` before reaching controllers.
+**How they connect (Phases 1–8):**
+
+```text
+HTTP Request ──► server.ts ──► app.ts (helmet, cors, /api/health)
+                    │            ├──► /api/auth    ──► auth.routes ──► auth.controller ──► auth.service ──► database.ts ──► PostgreSQL
+                    │            └──► /api/matches ──► matches.routes
+                    │                                   ├── GET /, /:id, /:id/balls ──► matches.controller ──► matches.service ──► cricket.engine.ts + database.ts
+                    │                                   ├── POST /:id/simulate (admin) ──► simulator.controller ──► simulator.service (lock + tx + lock/settle predictions)
+                    │                                   ├── POST/GET /:id/predictions ──► predictions.controller ──► predictions.service ──► predictions.engine.ts + database.ts
+                    │                                   ├── GET /:id/leaderboard ──► leaderboard.controller ──► leaderboard.service ──► database.ts
+                    │                                   └── GET/POST /:id/chat ──► chat.controller ──► chat.service (Redis 5/10s limit + gemini.service.ts + Outbox tx)
+                    │
+                    ├──► outbox.worker.ts (250ms poll) ──► PostgreSQL (outbox_events) ──► Redis Pub/Sub (match:<id>)
+                    └──► websocket/server.ts (/ws?matchId&since) ──► PostgreSQL (missed-ball replay) + Redis psubscribe ──► Connected Clients
+```
 
 ---
 
