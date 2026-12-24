@@ -230,7 +230,7 @@ HTTP Request ──► server.ts ──► app.ts (helmet, cors, /api/health)
 
 ---
 
-## 5. Figma Make Frontend Integration (`src/`)
+## 5.Frontend Integration (`src/`)
 
 The Next.js frontend in `src/app/(frontend)/page.tsx` is wired to the backend via `src/lib/api.ts`:
 
