@@ -240,3 +240,187 @@ The Next.js frontend in `src/app/(frontend)/page.tsx` is wired to the backend vi
 - **Predictions & Leaderboard**: Submits over-bucket predictions (`0-5`, `6-10`, `11+`) via `POST /api/matches/:id/predictions`, loads user picks (`GET /api/matches/:id/predictions/me`), handles `409` conflicts, and displays live rankings (`GET /api/matches/:id/leaderboard`).
 - **Fan Chat**: Loads history (`GET /api/matches/:id/chat`), sends messages (`POST /api/matches/:id/chat`) with `429`/`422`/`503` handling, and appends live `chat` WebSocket events.
 - **Admin Simulator Controls**: Displays **Start**, **Stop**, and **Step** controls (`POST /api/matches/:id/simulate`) when `user.role === 'admin'`.
+
+---
+
+## 6. Recent Updates & Fixes
+
+- **Vite Frontend (`frontend/`)**: Ported the full Figma Make UI (`frontend/src/App.tsx`), Tailwind v4 theme (`frontend/src/index.css`), and REST/WebSocket client (`frontend/src/lib/api.ts`) so both `http://localhost:5173` (Vite) and `http://localhost:3000` (Next.js) run independently. Added `frontend/postcss.config.js` to isolate Vite from the root PostCSS config.
+- **WebSocket StrictMode Fix**: Updated `useEffect` cleanup in `frontend/src/App.tsx` and `src/app/(frontend)/page.tsx` to wait for `onopen` before closing a `CONNECTING` socket, preventing React 18 StrictMode handshake warnings.
+- **CricAPI Live Feed (`backend/src/services/cricapi.service.ts`)**: Added `fetchCurrentMatches()`, `fetchMatchInfo()`, and Redis caching (`cricapi:currentMatches`, 15-minute / `900s` TTL) exposed via `GET /api/matches/live-feed` with `Cache-Control: public, max-age=60` to stay within the 100-hit/day free quota.
+- **Chat Moderation Dev Fallback (`backend/src/services/gemini.service.ts`)**: Updated to `gemini-2.5-flash`, added markdown-fence stripping for JSON responses, and added a `development`-only fallback (`devFallbackModeration`) when Gemini is unconfigured or hits quota, while keeping fail-closed behavior in `production`.
+
+---
+
+## 7. System Architecture
+
+Krickbazz runs **two strictly separated match pipelines** behind one unified backend and NGINX edge:
+
+1. **Demo Simulator Mode** — always-live 3-second ball-by-ball simulation powered by PostgreSQL + Transactional Outbox + Redis Pub/Sub + WebSockets + async Gemini commentary.
+2. **Real Match Mode** — read-only **Live / Upcoming / Recent** fixtures and scorecards fetched from CricketData.org (`CRICAPI_KEY`), protected by multi-layer caching (NGINX 60s edge cache → Redis 15-min fresh cache → Redis 24h stale fallback).
+
+### High-Level Architecture
+
+```mermaid
+flowchart TD
+    User["Fan Browser / Mobile Web App"] -->|"HTTP / WebSocket"| Nginx["NGINX Edge Proxy & Load Balancer"]
+
+    subgraph Edge["NGINX Edge Layer (nginx/nginx.conf)"]
+        Nginx -->|"Static SPA /assets/*"| Static["Built React + Vite SPA"]
+        Nginx -->|"Edge Cache (60s) + Use Stale"| CricketCache["cricket_cache (/api/cricket/*)"]
+        Nginx -->|"Uncached REST"| ApiProxy["/api/* Proxy (least_conn)"]
+        Nginx -->|"WS Upgrade (1h timeout)"| WsProxy["/ws Proxy"]
+    end
+
+    CricketCache --> Express["Node.js + Express Backend (backend/src/app.ts)"]
+    ApiProxy --> Express
+    WsProxy --> WsHub["WebSocket Hub (/ws?matchId&since)"]
+
+    subgraph Core["Backend Services & Workers"]
+        Express --> AuthMod["Auth Module (JWT + bcrypt)"]
+        Express --> MatchesMod["Matches & Ask Module"]
+        Express --> PredMod["Predictions & Leaderboard"]
+        Express --> ChatMod["Fan Chat (Rate Limit + Moderation)"]
+        Express --> CricketMod["Cricket Real-Feed Router (/api/cricket/*)"]
+        Sim["Demo Simulator Worker (3s tick)"] --> Rules["Rules Engine & Formats Config"]
+        OutboxWorker["Outbox Worker (250ms poll)"]
+    end
+
+    subgraph Data["Persistence & Messaging"]
+        PG[("PostgreSQL (Prisma ORM)")]
+        Redis[("Redis (Cache, Locks, Rate Limits, Pub/Sub)")]
+    end
+
+    subgraph External["External APIs (Server-Side Only)"]
+        CricAPI["CricketData.org API (/currentMatches, /matches, /match_scorecard)"]
+        Gemini["Google Gemini 2.5 Flash"]
+    end
+
+    AuthMod --> PG
+    MatchesMod --> PG
+    MatchesMod -->|"Grounded facts only"| Gemini
+    PredMod --> PG
+    ChatMod -->|"INCR/EXPIRE 5/10s"| Redis
+    ChatMod -->|"Fail-closed (prod) / fallback (dev)"| Gemini
+    ChatMod --> PG
+
+    Sim -->|"Atomic Tx: Ball + Match + Commentary + Outbox"| PG
+    Sim -->|"Distributed lock + target cache"| Redis
+    Sim -.->|"Async post-commit commentary"| Gemini
+    OutboxWorker -->|"Poll unpublished OutboxEvent"| PG
+    OutboxWorker -->|"PUBLISH match:<id>"| Redis
+    Redis -->|"PSUBSCRIBE match:*"| WsHub
+    WsHub -->|"Replay missed balls (seq > since)"| PG
+
+    CricketMod -->|"Check fresh/stale cache"| Redis
+    CricketMod -->|"On cache miss / ?refresh=true"| CricAPI
+```
+
+### Demo Simulator Pipeline (Sub-Second + Non-Blocking AI)
+
+```mermaid
+sequenceDiagram
+    participant Sim as Simulator (3s tick)
+    participant Redis as Redis
+    participant PG as PostgreSQL
+    participant OW as Outbox Worker (250ms)
+    participant WS as WebSocket Hub
+    participant UI as Browser Client
+    participant AI as Gemini 2.5 Flash
+
+    Sim->>Redis: SET lock:simulator:demo PX 2500 NX
+    Sim->>PG: Read match state + last seq
+    Sim->>Sim: generateSituationAwareDelivery() + applyDeliveryToMatchState()
+    Note over Sim,PG: Single Atomic Transaction (zero LLM wait)
+    Sim->>PG: INSERT Ball + Commentary(PENDING) + OutboxEvent + UPDATE Match
+    PG-->>Sim: Committed (ball.seq)
+    Sim->>PG: Lock/Settle Over Predictions (if over complete)
+    Sim-->>AI: Async fire-and-forget commentary (1.5s timeout)
+
+    OW->>PG: SELECT OutboxEvent WHERE published_at IS NULL
+    OW->>Redis: PUBLISH match:demo (ball / innings_change / match_completed)
+    OW->>PG: UPDATE OutboxEvent SET published_at = NOW()
+    Redis-->>WS: pmessage match:demo
+    WS-->>UI: Push event (deduped by seq)
+
+    AI-->>Sim: Enhanced commentary line
+    Sim->>PG: UPDATE Commentary SET status = COMPLETED, text = ...
+    Sim->>Redis: PUBLISH match:demo ({ type: "commentary", seq, text })
+    Redis-->>WS: pmessage match:demo
+    WS-->>UI: Patch ball commentary in place
+```
+
+- **Non-blocking AI**: Fallback commentary commits immediately inside `prisma.$transaction()`, and Gemini upgrades it asynchronously post-commit.
+- **Innings transitions & durable target**: When `wickets >= 10`, `legalBalls >= 120`, or `totalRuns >= target`, the simulator swaps teams, persists `target = firstInningsRuns + 1` in both Redis and PostgreSQL (`innings_change` outbox event), and emits `match_completed` after Innings 2. On restart or scaled replicas, `getTargetFromStore()` recovers the target from memory → Redis → PostgreSQL. The `demo` match automatically loops back to Innings 1 on the next tick.
+- **Realistic probabilities**: Normalized phase weights ensure wickets fall realistically in Powerplay, Middle, and Death overs.
+
+### Zero-Missed-Ball WebSocket Reconnection
+
+```mermaid
+sequenceDiagram
+    participant UI as Browser (lastSeqRef = 42)
+    participant WS as WebSocket Hub
+    participant PG as PostgreSQL
+    participant Redis as Redis Pub/Sub
+
+    UI->>WS: Connect /ws?matchId=demo&since=42
+    Note over WS: Set client.mode = "buffering"
+    par Concurrent Live Events
+        Redis-->>WS: Ball seq=46 arrives
+        WS->>WS: Append to client.buffer
+    and Catch-up Query
+        WS->>PG: SELECT max(seq) -> highWaterMark = 45
+        WS->>PG: SELECT balls WHERE seq > 42 AND seq <= 45 (include commentary)
+        PG-->>WS: Balls 43, 44, 45
+        WS-->>UI: Send 43, 44, 45 (in order)
+    end
+    WS->>WS: Flush buffer items with seq > 45 (send 46)
+    Note over WS: Set client.mode = "live"
+    UI->>UI: Ignore any seq <= lastSeqRef
+```
+
+### Real Match Mode Pipeline (Live / Upcoming / Recent)
+
+```mermaid
+flowchart LR
+    UI["Frontend Tabs: Live | Upcoming | Recent"] -->|"GET /api/cricket/<category>"| Nginx["NGINX (60s Edge Cache)"]
+    Nginx -->|"Cache MISS"| Route["cricket.routes.ts"]
+    Route --> Svc["cricapi.service.ts"]
+    Svc -->|"1. Check Fresh (15m TTL)"| R1["Redis: cricapi:allMatches:v2"]
+    R1 -->|"MISS or ?refresh=true"| API["CricketData.org API"]
+    API -->|"currentMatches?offset=0 (+25 if full) + matches?offset=0"| Norm["dedupeMatches() + classifyMatch()"]
+    Norm -->|"Write Fresh + 24h Stale"| R2["Redis Fresh + Stale Keys"]
+    API -.->|"On Error / Quota Exhausted"| Fallback["Return 24h Stale Cache (stale: true)"]
+```
+
+- **Pagination**: Fetches page 2 (`offset=25`) of `/currentMatches` when page 1 is full (25 items) so major Test matches aren't pushed off by domestic fixtures.
+- **Classification**: Checks live status keywords (`stumps`, `lunch`, `tea`, `day X`, `innings break`, `need X`, etc.) and non-empty `score[]` arrays, prioritizing Test → ODI → T20.
+- **On-demand refresh**: UI **Refresh** button hits `/api/cricket/live?refresh=true` (`Cache-Control: no-store`).
+
+### Key Files Map
+
+| Layer | File | Responsibility |
+| --- | --- | --- |
+| **Edge Proxy** | `nginx/nginx.conf` | Load balancing (`least_conn`), edge cache (`cricket_cache`), WS upgrade, SPA hosting |
+| **Containers** | `docker-compose.prod.yml`, `backend/Dockerfile`, `frontend/Dockerfile` | Production stack (`postgres`, `redis`, `backend`, `nginx`) |
+| **API Entry** | `backend/src/server.ts`, `backend/src/app.ts` | Boots Express, WS hub, outbox worker, and `demo` simulator |
+| **Real Cricket** | `backend/src/services/cricapi.service.ts`, `backend/src/modules/cricket/cricket.routes.ts` | Paginated CricAPI fetch, classification, Redis fresh+stale caching, `/api/cricket/*` |
+| **Demo Simulator** | `backend/src/modules/simulator/simulator.service.ts` | 3s loop, Redis lock, atomic ball+outbox tx, durable target, async commentary |
+| **Cricket Rules** | `backend/src/modules/simulation/{formats.config,rules.engine,delivery.generator}.ts` | Multi-format limits, pure rules engine, normalized situation-aware probabilities |
+| **Real-Time** | `backend/src/workers/outbox.worker.ts`, `backend/src/websocket/server.ts` | Outbox→Redis publisher and race-condition-safe WS replay + broadcast |
+| **AI Service** | `backend/src/services/gemini.service.ts` | Chat moderation, grounded Ask the Match Q&A, async demo commentary |
+| **Frontend** | `frontend/src/App.tsx`, `frontend/src/lib/api.ts` | Dark green Match Centre, Demo vs Real tabs, Refresh button, flags, WS deduplication |
+
+### Production Deployment (NGINX + Docker Compose)
+
+Ensure `.env` sets `JWT_SECRET` (min 16 chars), `POSTGRES_PASSWORD`, `CRICAPI_KEY`, and optionally `GEMINI_API_KEY`:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+To scale backend replicas behind NGINX:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build --scale backend=2
+```
