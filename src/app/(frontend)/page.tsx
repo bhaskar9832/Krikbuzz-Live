@@ -443,7 +443,13 @@ export default function HomePage() {
     return () => {
       closed = true
       if (reconnectTimer) window.clearTimeout(reconnectTimer)
-      ws?.close()
+      if (ws) {
+        if (ws.readyState === WebSocket.CONNECTING) {
+          ws.onopen = () => ws?.close()
+        } else if (ws.readyState === WebSocket.OPEN) {
+          ws.close()
+        }
+      }
     }
   }, [matchId])
 

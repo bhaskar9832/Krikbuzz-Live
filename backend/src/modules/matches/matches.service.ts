@@ -1,6 +1,37 @@
 import { prisma } from '../../config/database.js';
 import { formatOvers } from './cricket.engine.js';
 
+interface BallWithCommentary {
+  seq: number;
+  matchId: string;
+  innings: number;
+  overNumber: number;
+  ballInOver: number;
+  batterId: string;
+  totalRuns: number;
+  isWicket: boolean;
+  extraType: string | null;
+  createdAt: Date;
+  commentary: { text: string } | null;
+}
+
+export function serializeBall(b: BallWithCommentary) {
+  return {
+    seq: b.seq,
+    matchId: b.matchId,
+    innings: b.innings,
+    over: b.overNumber,
+    ball: b.ballInOver,
+    runs: b.totalRuns,
+    isWicket: b.isWicket,
+    isWide: b.extraType === 'wide',
+    extraType: b.extraType,
+    batter: b.batterId,
+    commentary: b.commentary?.text ?? undefined,
+    timestamp: b.createdAt.toISOString(),
+  };
+}
+
 export async function listMatches() {
   const matches = await prisma.match.findMany({
     orderBy: { createdAt: 'asc' },
@@ -8,6 +39,7 @@ export async function listMatches() {
 
   return matches.map((m) => ({
     ...m,
+    innings: m.currentInnings,
     overs: formatOvers(m.legalBalls),
   }));
 }
@@ -28,13 +60,14 @@ export async function getMatchById(matchId: string) {
 
   return {
     ...match,
+    innings: match.currentInnings,
     overs: formatOvers(match.legalBalls),
-    recentDeliveries: recentBalls.reverse(),
+    recentDeliveries: recentBalls.reverse().map(serializeBall),
   };
 }
 
 export async function getBallsSince(matchId: string, sinceSeq: number) {
-  return prisma.ball.findMany({
+  const balls = await prisma.ball.findMany({
     where: {
       matchId,
       seq: { gt: sinceSeq },
@@ -42,4 +75,5 @@ export async function getBallsSince(matchId: string, sinceSeq: number) {
     orderBy: { seq: 'asc' },
     include: { commentary: true },
   });
+  return balls.map(serializeBall);
 }

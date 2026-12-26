@@ -1,23 +1,78 @@
+# Dependencies
 node_modules/
+
+# Build & framework outputs
 .next/
 out/
 dist/
 build/
+coverage/
 .cache/
-.env*
 next-env.d.ts
 *.tsbuildinfo
+
+# Environment variables & secrets (NEVER commit real values)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+*.secret
+*.secrets
+secrets/
+.npmrc
+
+# Keys, certificates & cloud credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.crt
+*.csr
+id_rsa*
+id_ed25519*
+*credentials*.json
+*service-account*.json
+firebase-adminsdk-*.json
+google-services.json
+GoogleService-Info.plist
+
+# Local database files, dumps & backups (keep Prisma migrations!)
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.dump
+*.rdb
+dump.rdb
+*.bak
+*.backup
+pgdata/
+redis_data/
+!backend/prisma/migrations/**/*.sql
+
+# Logs & temp files
 *-debug.log*
 logs/
 *.log
+*.pid
+*.tmp
+.tmp-*
+
+# OS & editor files
+.DS_Store
+**/.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Internal tooling & platform state
 .claude-replay.*
 .figma/runtime/
-.tmp-*
 /.figma/design-context/
-
-# Platform-managed agentplat state, not project source. In the
-# client-initiated single-repo workspace layout (make's `Path: "."` spec) the
-# repo root IS the workspace root, so these land inside this repo rather than
-# beside it.
 /.plugins/
 /.opencode-skills/

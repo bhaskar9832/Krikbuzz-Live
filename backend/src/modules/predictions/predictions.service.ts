@@ -31,14 +31,46 @@ export async function createPrediction(params: {
     throw new PredictionError(404, 'Match not found');
   }
 
-  // Predictions must be submitted before the over starts (no balls bowled in that over yet).
-  const existingBallInOver = await prisma.ball.findFirst({
-    where: { matchId, innings, overNumber: over },
-    select: { id: true },
-  });
-
-  if (existingBallInOver) {
-    throw new PredictionError(409, 'Predictions are locked once the over has started');
+  // Determine whether the requested over has already started using the live match state
+  // (instead of historical balls, so looping demo matches never stay permanently locked).
+  if (innings < match.currentInnings) {
+    throw new PredictionError(409, 'That innings has already completed');
+  }
+  if (innings === match.currentInnings) {
+    const currentOverIndex = Math.floor(match.legalBalls / 6);
+    if (over < currentOverIndex) {
+      throw new PredictionError(409, 'That over has already completed');
+    }
+    if (over === currentOverIndex && match.legalBalls % 6 > 0) {
+      throw new PredictionError(409, 'Predictions are locked once the over has started');
+    }
+    if (over === currentOverIndex && match.legalBalls % 6 === 0 && match.legalBalls > 0) {
+      // Exact boundary between overs: check only if a ball has already been bowled in THIS over
+      // since the latest demo reset.
+      const lastReset =
+        matchId === 'demo'
+          ? await prisma.outboxEvent.findFirst({
+              where: {
+                aggregateId: matchId,
+                eventType: 'innings_change',
+              },
+              orderBy: { createdAt: 'desc' },
+              select: { createdAt: true },
+            })
+          : null;
+      const existingBallInOver = await prisma.ball.findFirst({
+        where: {
+          matchId,
+          innings,
+          overNumber: over,
+          ...(lastReset ? { createdAt: { gt: lastReset.createdAt } } : {}),
+        },
+        select: { id: true },
+      });
+      if (existingBallInOver) {
+        throw new PredictionError(409, 'Predictions are locked once the over has started');
+      }
+    }
   }
 
   try {
@@ -55,6 +87,7 @@ export async function createPrediction(params: {
 
     return {
       ...prediction,
+      over: prediction.overNumber,
       bucket: toBucketLabel(prediction.bucket),
     };
   } catch (err) {
@@ -73,6 +106,7 @@ export async function getUserPredictions(userId: string, matchId: string) {
 
   return rows.map((r) => ({
     ...r,
+    over: r.overNumber,
     bucket: toBucketLabel(r.bucket),
   }));
 }

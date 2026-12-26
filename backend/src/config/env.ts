@@ -11,6 +11,8 @@ const envSchema = z.object({
   REDIS_URL: z.string().min(1).optional(),
   JWT_SECRET: z.string().min(16).optional(),
   GEMINI_API_KEY: z.string().optional(),
+  CRICAPI_KEY: z.string().optional(),
+  CRICAPI_POLL_SECONDS: z.coerce.number().int().min(1).default(900),
   FRONTEND_URL: z.string().url().default('http://localhost:5173'),
 });
 

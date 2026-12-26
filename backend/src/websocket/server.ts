@@ -115,15 +115,38 @@ export function attachWebSocketServer(httpServer: HttpServer) {
       });
       const highWaterMark = latest?.seq ?? 0;
 
-      // 2. Replay missed events after `since` up to `highWaterMark`
+      // 2. Replay missed events after `since` up to `highWaterMark`.
+      //    When a brand-new client connects with `since=0`, only replay the latest 50 balls
+      //    (never flood tens of thousands of historical demo-loop rows).
+      //    For reconnections (`since > 0`), cap safety at 200 balls.
       if (highWaterMark > since) {
-        const missedBalls = await prisma.ball.findMany({
-          where: {
-            matchId,
-            seq: { gt: since, lte: highWaterMark },
-          },
-          orderBy: { seq: 'asc' },
-        });
+        const isFreshConnect = since === 0;
+        const limit = isFreshConnect ? 50 : 200;
+
+        const [matchMeta, rawMissed] = await Promise.all([
+          prisma.match.findUnique({
+            where: { id: matchId },
+            select: { battingTeam: true, bowlingTeam: true },
+          }),
+          isFreshConnect
+            ? prisma.ball.findMany({
+                where: { matchId, seq: { lte: highWaterMark } },
+                orderBy: { seq: 'desc' },
+                take: limit,
+                include: { commentary: true },
+              })
+            : prisma.ball.findMany({
+                where: {
+                  matchId,
+                  seq: { gt: since, lte: highWaterMark },
+                },
+                orderBy: { seq: 'asc' },
+                take: limit,
+                include: { commentary: true },
+              }),
+        ]);
+
+        const missedBalls = isFreshConnect ? rawMissed.reverse() : rawMissed;
 
         for (const ball of missedBalls) {
           const payload = JSON.stringify({
@@ -131,14 +154,21 @@ export function attachWebSocketServer(httpServer: HttpServer) {
             seq: ball.seq,
             matchId: ball.matchId,
             innings: ball.innings,
+            battingTeam: matchMeta?.battingTeam,
+            bowlingTeam: matchMeta?.bowlingTeam,
             over: ball.overNumber,
             ball: ball.ballInOver,
             runs: ball.totalRuns,
             isWicket: ball.isWicket,
+            isWide: ball.extraType === 'wide',
+            extraType: ball.extraType,
+            commentary: ball.commentary?.text ?? undefined,
             timestamp: ball.createdAt.toISOString(),
           });
           sendSafe(client, payload, ball.seq);
         }
+        // Advance watermark if truncated so future events aren't skipped or re-requested.
+        client.lastSentSeq = Math.max(client.lastSentSeq, highWaterMark);
       }
 
       // 3. Flush buffered live events newer than highWaterMark (deduplicated)

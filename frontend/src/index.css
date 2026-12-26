@@ -1,1 +1,25 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
+
+@theme {
+  --font-sans: 'DM Sans', sans-serif;
+  --font-display: 'Space Grotesk', sans-serif;
+  --color-ink: #f8fafc;
+  --color-muted: #94a3b8;
+  --color-line: #1e2d4a;
+  --color-lime: #f59e0b;
+}
+
+@layer base {
+  body {
+    background-color: #050914;
+    color: #f8fafc;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+  :where(button, a, input, select):focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 3px;
+  }
+}
