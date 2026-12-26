@@ -424,3 +424,42 @@ To scale backend replicas behind NGINX:
 ```bash
 docker compose -f docker-compose.prod.yml up -d --build --scale backend=2
 ```
+
+---
+
+## 8. Latest Additions & Reliability Fixes
+
+- **Series & Match Records (Zero Dummy Data)**:
+  - **Real Match Mode**: Added `GET /api/cricket/series`, `GET /api/cricket/series/:seriesId`, and `GET /api/cricket/:matchId/records` in `backend/src/modules/cricket/cricket.routes.ts` and `backend/src/services/cricapi.service.ts` to show real **Upcoming Schedule**, **Live in Series**, and **Past Results** directly from CricketData.org.
+  - **Demo Simulator Mode**: Added `GET /api/matches/:id/history` in `backend/src/modules/matches/matches.routes.ts` returning real persisted PostgreSQL `innings_change` / `match_completed` events and the upcoming match stage, rendered in the **Records** tab.
+- **Flags, Official Team Logos & Emblems**:
+  - Added `frontend/src/lib/teamFlags.ts` covering 100+ ICC Full & Associate nations (`TEAM_FLAGS` + `Women`/`A`/`U19`/`XI` suffix handling) plus `TEAM_EMBLEMS` for IPL/WPL, BBL, PSL, CPL, SA20, MLC, The Hundred, Indian domestic states, English counties, and Australian states.
+  - Passed through `teamInfo[].img` from CricketData.org so `TeamBadge` renders official team logos first, falling back to `Country Flag → Franchise/Domestic Emblem → 3-letter Code`.
+- **Critical Contract & Concurrency Fixes**:
+  - Moved `generateBallCommentaryWithGemini()` outside `prisma.$transaction()` in `backend/src/modules/simulator/simulator.service.ts` (commits fallback commentary immediately to `Commentary`, upgrades asynchronously post-commit, and broadcasts `{ type: 'commentary', seq, text }`).
+  - Added durable target recovery (`memory → Redis → PostgreSQL innings_change`) so restarts and scaled replicas never lose the Innings 2 chase target.
+  - Separated `innings_change` and `match_completed` outbox events so Innings 1's final ball stays tied to Innings 1.
+  - Normalized `GET /api/matches/:id` and `GET /api/matches/:id/balls` via `serializeBall()` and enriched WebSocket replay (`battingTeam`, `bowlingTeam`, `isWide`, `extraType`, `commentary`).
+  - Aligned 0-indexed prediction `over` / `overNumber` handling and uppercase `COMPLETED` status checks in `frontend/src/App.tsx`.
+- **Simulation Probability & UI Polish**:
+  - Normalized outcome weights in `backend/src/modules/simulation/delivery.generator.ts` so wickets fall realistically across Powerplay, Middle, and Death overs (`7/7` tests passing in `simulation.test.ts`).
+  - Fixed overlapping negative letter-spacing, tight Live Feed/Leaderboard columns, and dark-mode contrast on buttons/badges in `frontend/src/App.tsx`.
+
+---
+
+## 9. Branding, Match Status & 5-Day Auto-Scheduler
+
+- **Krickbazz Branding & Palette** (`frontend/public/krickbazz-logo.png`, `frontend/src/index.css`, `frontend/src/App.tsx`):
+  - Replaced the header wordmark with the transparent **Krickbazz** logo (`1024 × 341`, rendered at `h-14 w-[188px]` mobile / `h-[62px] w-[220px]` desktop).
+  - Matched the entire UI to the logo: night-stadium navy surfaces (`#050914`, `#0b1222`, `#0a1628`, `#1e2d4a`) with fiery gold-amber (`#f59e0b` / `#fbbf24`) and electric stadium blue (`#0ea5e9` / `#38bdf8`) accents.
+- **Match Hold & Result Status Handling** (`frontend/src/App.tsx`):
+  - Added `isMatchOnHold()` and `getRealMatchBadge()` so delayed/interrupted matches (`stumps`, `lunch`, `tea`, `rain`, `bad light`, `wet outfield`, `innings break`, `suspended`, `postponed`, etc.) display an amber **`ON HOLD`** badge and a prominent banner showing the exact hold reason.
+  - Detects result text (`won by`, `match drawn`, `match tied`, `no result`, `abandoned`) so completed matches never display `LIVE`, even from stale cache.
+  - Upcoming pills with `Tbc vs Tbc` fall back to the full fixture name (`m.name`).
+- **Prediction Lock Fix for Looping Demo** (`backend/src/modules/predictions/predictions.service.ts`, `frontend/src/App.tsx`):
+  - Fixed `409 Conflict` caused by historical `demo` loop balls by checking live `match.currentInnings` + `match.legalBalls` (and only balls created after the latest `demo` reset on over boundaries), and surfaced exact server `409` messages in the UI.
+- **5-Day Automatic Schedule System**:
+  - **Worker**: `backend/src/workers/schedule.worker.ts` (started in `backend/src/server.ts`) auto-fetches upcoming matches for the next **5 days** on startup and every **6 hours** (≤4 cycles / ≤8 API hits per day), guarded by a Redis lock (`lock:scheduler:schedule5d`) for multi-replica safety.
+  - **Cache**: `refreshUpcomingScheduleCache()` / `getCachedUpcomingSchedule()` in `backend/src/services/cricapi.service.ts` groups fixtures day-by-day (`byDate`) with a 6-hour Redis cache (`cricapi:schedule:next5days:v1`) and 24-hour stale fallback.
+  - **API & UI**: Added `GET /api/cricket/schedule?days=5` (`?refresh=true` supported) in `backend/src/modules/cricket/cricket.routes.ts` and rendered the day-grouped **Next 5 Days Schedule** card inside the **Upcoming** tab.
+- **Errors & Troubleshooting Log**: Documented all resolved bugs, root causes, fixes, and known limitations in [ERRORS.md](ERRORS.md).
