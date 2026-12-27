@@ -6,14 +6,9 @@ A full-stack, real-time, AI-powered cricket match centre featuring live ball-by-
 
 ## Live Demo
 
-| Service | Host | URL |
-| --- | --- | --- |
-| **Frontend (SPA)** | Vercel | https://krikbuzz-live-jet-alpha.vercel.app |
-| **Backend API** | Render | https://krikbuzz-backend-f06a.onrender.com |
-| **Health Check** | Render | https://krikbuzz-backend-f06a.onrender.com/api/health |
-| **WebSocket Hub** | Render | `wss://krikbuzz-backend-f06a.onrender.com/ws?matchId=demo&since=0` |
+- **App:** https://krikbuzz-live-jet-alpha.vercel.app
 
-> **Cold-start note:** The backend runs on Render's free tier, so it spins down after ~15 minutes of inactivity. The first request after idle may take ~50 seconds to wake up, after which live ball updates resume automatically.
+> **Cold-start note:** The backend runs on Render's free tier, so it spins down after ~15 minutes of inactivity. The first load after idle may take ~50 seconds to wake up, after which live ball updates resume automatically.
 
 ---
 
