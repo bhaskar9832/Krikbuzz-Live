@@ -1,6 +1,7 @@
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { prisma } from '../config/database.js';
+import { env } from '../config/env.js';
 import { createRedisSubscriber } from '../config/redis.js';
 
 interface BufferedEvent {
@@ -54,10 +55,18 @@ function parseConnectionParams(req: IncomingMessage) {
 }
 
 export function attachWebSocketServer(httpServer: HttpServer) {
+  const allowedOrigin = new URL(env.FRONTEND_URL).origin;
   const wss = new WebSocketServer({
     server: httpServer,
     path: '/ws',
     maxPayload: 64 * 1024,
+    verifyClient: (info, done) => {
+      // Allow non-browser clients (e.g. contract tests) with no Origin header.
+      if (!info.origin) return done(true);
+      if (env.NODE_ENV !== 'production') return done(true);
+      if (info.origin === allowedOrigin) return done(true);
+      return done(false, 403, 'Forbidden origin');
+    },
   });
 
   const subscriber = createRedisSubscriber();
