@@ -301,7 +301,7 @@ cd frontend && npm run typecheck && npm run build
 | Vector SVG country flags, official team logos & franchise/domestic emblems | Working |
 | Configurable Cricket Rules Engine (`TEST`, `ODI`, `T20`, `T10`, `THE_HUNDRED`, etc.) | Working (`7/7` unit tests) |
 | NGINX + Docker Compose production deployment | Working |
-| Full integration tests (WS replay, outbox, chat, settlements) | Pending |
+| Full integration tests (WS replay, outbox, chat, settlements) | Working |
 
 ---
 
