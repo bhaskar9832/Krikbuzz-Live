@@ -162,6 +162,8 @@ export function attachWebSocketServer(httpServer: HttpServer) {
             isWicket: ball.isWicket,
             isWide: ball.extraType === 'wide',
             extraType: ball.extraType,
+            batter: ball.batterId,
+            bowler: ball.bowlerId,
             commentary: ball.commentary?.text ?? undefined,
             timestamp: ball.createdAt.toISOString(),
           });

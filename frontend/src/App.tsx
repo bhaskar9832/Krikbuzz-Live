@@ -19,6 +19,8 @@ import {
   type CricApiScorecard,
   type CricketScheduleResponse,
   type DemoMatchHistoryResponse,
+  type DemoPastMatchDetailsResponse,
+  type DemoScorecardResponse,
   type LeaderboardEntry,
   type MatchRecords,
   type MatchSummary,
@@ -484,6 +486,11 @@ export default function HomePage() {
   const [recordsLoading, setRecordsLoading] = useState(false)
   const [schedule5d, setSchedule5d] = useState<CricketScheduleResponse | null>(null)
   const [demoHistory, setDemoHistory] = useState<DemoMatchHistoryResponse | null>(null)
+  const [demoScorecard, setDemoScorecard] = useState<DemoScorecardResponse | null>(null)
+  const [scorecardInningsIdx, setScorecardInningsIdx] = useState<number>(0)
+  const [expandedPastId, setExpandedPastId] = useState<string | null>(null)
+  const [pastDetails, setPastDetails] = useState<DemoPastMatchDetailsResponse | null>(null)
+  const [pastDetailsLoading, setPastDetailsLoading] = useState(false)
   const [balls, setBalls] = useState<BallEvent[]>([])
   const [wsConnected, setWsConnected] = useState(false)
   const [backendError, setBackendError] = useState('')
@@ -670,22 +677,55 @@ export default function HomePage() {
     }
   }, [selectedLiveMatch?.id])
 
-  // Load real persisted history & upcoming stage for Demo match
+  // Load real persisted history, past chat messages & upcoming stage for Demo match
   useEffect(() => {
     if (!matchId) return
     let active = true
-    api
-      .getMatchHistory(matchId)
-      .then((res) => {
-        if (active) setDemoHistory(res)
-      })
-      .catch(() => {
-        if (active) setDemoHistory(null)
-      })
+    const loadHistory = () => {
+      api
+        .getMatchHistory(matchId)
+        .then((res) => {
+          if (active) setDemoHistory(res)
+        })
+        .catch(() => {
+          if (active) setDemoHistory(null)
+        })
+    }
+    loadHistory()
+    const historyTimer = window.setInterval(() => {
+      if (active && tab === 'Records') loadHistory()
+    }, 5000)
     return () => {
       active = false
+      window.clearInterval(historyTimer)
     }
-  }, [matchId, match?.innings, match?.status])
+  }, [matchId, match?.innings, match?.status, tab])
+
+  // Load full Demo Scorecard (batting, bowling, extras, FOW) derived from PostgreSQL balls
+  useEffect(() => {
+    if (!matchId || feedMode !== 'demo') return
+    let active = true
+    const loadScorecard = () => {
+      api
+        .getMatchScorecard(matchId)
+        .then((res) => {
+          if (!active) return
+          setDemoScorecard(res)
+          setScorecardInningsIdx((curr) =>
+            curr < res.innings.length ? curr : Math.max(0, res.innings.length - 1),
+          )
+        })
+        .catch(() => {})
+    }
+    loadScorecard()
+    const scTimer = window.setInterval(() => {
+      if (active) loadScorecard()
+    }, 3000)
+    return () => {
+      active = false
+      window.clearInterval(scTimer)
+    }
+  }, [matchId, feedMode, match?.innings])
 
   // Load user's predictions when authenticated
   useEffect(() => {
@@ -747,6 +787,7 @@ export default function HomePage() {
               isWicket: Boolean(payload.isWicket),
               isWide: Boolean(payload.isWide),
               batter: payload.batter,
+              bowler: payload.bowler,
               commentary: payload.commentary,
               timestamp: payload.timestamp,
             }
@@ -940,6 +981,25 @@ export default function HomePage() {
     setToken(null)
     setUser(null)
     setMyPredictions([])
+  }
+
+  async function handleTogglePastRecord(eventId: string) {
+    if (expandedPastId === eventId) {
+      setExpandedPastId(null)
+      setPastDetails(null)
+      return
+    }
+    setExpandedPastId(eventId)
+    setPastDetails(null)
+    setPastDetailsLoading(true)
+    try {
+      const data = await api.getPastMatchDetails(matchId, eventId)
+      setPastDetails(data)
+    } catch {
+      setPastDetails(null)
+    } finally {
+      setPastDetailsLoading(false)
+    }
   }
 
   async function handlePredict() {
@@ -1973,7 +2033,7 @@ export default function HomePage() {
                   className="flex flex-wrap items-center gap-x-5 border-b border-line px-5"
                   aria-label="Match details"
                 >
-                  {['Live Feed', 'Records', 'Match Info'].map((t) => (
+                  {['Live Feed', 'Scorecard', 'Records', 'Match Info'].map((t) => (
                     <button
                       key={t}
                       onClick={() => setTab(t)}
@@ -2034,8 +2094,13 @@ export default function HomePage() {
                                 )}
                               </p>
                               <p className="mt-0.5 text-sm text-muted">
-                                {b.commentary ||
-                                  `${b.batter ? `${b.batter}: ` : ''}Ball #${b.seq}`}
+                                {(b.bowler || b.batter) && (
+                                  <span className="mr-1.5 font-semibold text-[#f8fafc]">
+                                    {b.bowler ? `${b.bowler} to ` : ''}
+                                    {b.batter || ''}:
+                                  </span>
+                                )}
+                                {b.commentary || `Ball #${b.seq}`}
                               </p>
                             </div>
                           </article>
@@ -2045,6 +2110,226 @@ export default function HomePage() {
                       <p className="py-6 text-sm text-muted">
                         Waiting for deliveries from the live stream…
                       </p>
+                    )}
+                  </div>
+                ) : tab === 'Scorecard' ? (
+                  <div className="space-y-5 p-5 text-sm">
+                    {!demoScorecard?.innings?.length ? (
+                      <p className="text-muted">Loading scorecard…</p>
+                    ) : (
+                      (() => {
+                        const activeInnings =
+                          demoScorecard.innings[scorecardInningsIdx] ??
+                          demoScorecard.innings[demoScorecard.innings.length - 1]
+                        return (
+                          <div className="space-y-5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex gap-2">
+                                {demoScorecard.innings.map((inn, idx) => (
+                                  <button
+                                    key={inn.inningsNumber}
+                                    onClick={() => setScorecardInningsIdx(idx)}
+                                    className={`rounded-full border px-3 py-1 text-xs font-bold transition ${
+                                      idx === scorecardInningsIdx
+                                        ? 'border-[#38bdf8] bg-[#0ea5e9]/20 text-[#fbbf24]'
+                                        : 'border-line bg-[#070e1c] text-muted hover:text-ink'
+                                    }`}
+                                  >
+                                    {inn.battingTeam} {inn.totalRuns}/{inn.wickets} ({inn.overs})
+                                  </button>
+                                ))}
+                              </div>
+                              {demoScorecard.target !== null && (
+                                <span className="rounded bg-[#f59e0b]/20 px-2.5 py-1 text-xs font-bold text-[#fbbf24]">
+                                  Target: {demoScorecard.target}
+                                </span>
+                              )}
+                            </div>
+
+                            {(activeInnings.currentStriker ||
+                              activeInnings.currentNonStriker ||
+                              activeInnings.currentBowler) && (
+                              <div className="grid grid-cols-1 gap-2 rounded-xl border border-line bg-[#070e1c]/60 p-3.5 text-xs sm:grid-cols-3">
+                                <div>
+                                  <p className="font-bold tracking-wider text-muted uppercase">
+                                    Striker
+                                  </p>
+                                  <p className="mt-0.5 font-semibold text-[#fbbf24]">
+                                    {activeInnings.currentStriker || '—'} *
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="font-bold tracking-wider text-muted uppercase">
+                                    Non-Striker
+                                  </p>
+                                  <p className="mt-0.5 font-semibold text-[#f8fafc]">
+                                    {activeInnings.currentNonStriker || '—'}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="font-bold tracking-wider text-muted uppercase">
+                                    Current Bowler
+                                  </p>
+                                  <p className="mt-0.5 font-semibold text-[#38bdf8]">
+                                    {activeInnings.currentBowler || '—'}
+                                  </p>
+                                </div>
+                              </div>
+                            )}
+
+                            <div>
+                              <h3 className="mb-2 font-display text-sm font-bold text-[#fbbf24]">
+                                {activeInnings.battingTeam} Batting · {activeInnings.totalRuns}/
+                                {activeInnings.wickets} ({activeInnings.overs} ov, RR{' '}
+                                {activeInnings.runRate})
+                              </h3>
+                              <div className="overflow-x-auto rounded-xl border border-line">
+                                <table className="w-full text-left text-xs">
+                                  <thead className="bg-[#132038] text-muted">
+                                    <tr>
+                                      <th className="py-2 pr-2 pl-3">Batter</th>
+                                      <th className="px-2 py-2">Dismissal</th>
+                                      <th className="px-2 py-2 text-right">R</th>
+                                      <th className="px-2 py-2 text-right">B</th>
+                                      <th className="px-2 py-2 text-right">4s</th>
+                                      <th className="px-2 py-2 text-right">6s</th>
+                                      <th className="py-2 pr-3 pl-2 text-right">SR</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-line">
+                                    {activeInnings.batters.map((bat) => (
+                                      <tr
+                                        key={bat.name}
+                                        className={bat.onStrike ? 'bg-[#0ea5e9]/10' : ''}
+                                      >
+                                        <td className="py-2 pr-2 pl-3 font-semibold whitespace-nowrap text-[#f8fafc]">
+                                          {bat.name}
+                                          {bat.onStrike ? ' *' : ''}
+                                        </td>
+                                        <td className="px-2 py-2 text-muted">{bat.dismissal}</td>
+                                        <td className="px-2 py-2 text-right font-bold tabular-nums">
+                                          {bat.runs}
+                                        </td>
+                                        <td className="px-2 py-2 text-right tabular-nums text-muted">
+                                          {bat.balls}
+                                        </td>
+                                        <td className="px-2 py-2 text-right tabular-nums text-muted">
+                                          {bat.fours}
+                                        </td>
+                                        <td className="px-2 py-2 text-right tabular-nums text-muted">
+                                          {bat.sixes}
+                                        </td>
+                                        <td className="py-2 pr-3 pl-2 text-right tabular-nums text-muted">
+                                          {bat.sr}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                  <tfoot className="border-t border-line bg-[#070e1c]/60 text-xs">
+                                    <tr>
+                                      <td colSpan={2} className="py-2 pr-2 pl-3 font-bold">
+                                        Extras
+                                      </td>
+                                      <td colSpan={5} className="py-2 pr-3 pl-2 text-right text-muted">
+                                        <strong className="text-[#f8fafc]">
+                                          {activeInnings.extras.total}
+                                        </strong>{' '}
+                                        (wd {activeInnings.extras.wides}, nb{' '}
+                                        {activeInnings.extras.noBalls}, b{' '}
+                                        {activeInnings.extras.byes}, lb{' '}
+                                        {activeInnings.extras.legByes})
+                                      </td>
+                                    </tr>
+                                  </tfoot>
+                                </table>
+                              </div>
+                              {activeInnings.yetToBat.length > 0 && (
+                                <p className="mt-2 text-xs text-muted">
+                                  <strong className="text-[#f8fafc]">Yet to bat:</strong>{' '}
+                                  {activeInnings.yetToBat.join(', ')}
+                                </p>
+                              )}
+                            </div>
+
+                            <div>
+                              <h3 className="mb-2 font-display text-sm font-bold text-[#38bdf8]">
+                                {activeInnings.bowlingTeam} Bowling
+                              </h3>
+                              <div className="overflow-x-auto rounded-xl border border-line">
+                                <table className="w-full text-left text-xs">
+                                  <thead className="bg-[#132038] text-muted">
+                                    <tr>
+                                      <th className="py-2 pr-2 pl-3">Bowler</th>
+                                      <th className="px-2 py-2 text-right">O</th>
+                                      <th className="px-2 py-2 text-right">M</th>
+                                      <th className="px-2 py-2 text-right">R</th>
+                                      <th className="px-2 py-2 text-right">W</th>
+                                      <th className="px-2 py-2 text-right">ECO</th>
+                                      <th className="px-2 py-2 text-right">WD</th>
+                                      <th className="py-2 pr-3 pl-2 text-right">NB</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-line">
+                                    {activeInnings.bowlers.map((bowl) => (
+                                      <tr
+                                        key={bowl.name}
+                                        className={bowl.isCurrent ? 'bg-[#0ea5e9]/10' : ''}
+                                      >
+                                        <td className="py-2 pr-2 pl-3 font-semibold whitespace-nowrap text-[#f8fafc]">
+                                          {bowl.name}
+                                          {bowl.isCurrent ? ' *' : ''}
+                                        </td>
+                                        <td className="px-2 py-2 text-right tabular-nums text-muted">
+                                          {bowl.overs}
+                                        </td>
+                                        <td className="px-2 py-2 text-right tabular-nums text-muted">
+                                          {bowl.maidens}
+                                        </td>
+                                        <td className="px-2 py-2 text-right tabular-nums text-muted">
+                                          {bowl.runs}
+                                        </td>
+                                        <td className="px-2 py-2 text-right font-bold tabular-nums text-[#fbbf24]">
+                                          {bowl.wickets}
+                                        </td>
+                                        <td className="px-2 py-2 text-right tabular-nums text-muted">
+                                          {bowl.economy}
+                                        </td>
+                                        <td className="px-2 py-2 text-right tabular-nums text-muted">
+                                          {bowl.wides}
+                                        </td>
+                                        <td className="py-2 pr-3 pl-2 text-right tabular-nums text-muted">
+                                          {bowl.noBalls}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+
+                            {activeInnings.fallOfWickets.length > 0 && (
+                              <div>
+                                <h3 className="mb-2 text-xs font-bold tracking-wider text-muted uppercase">
+                                  Fall of Wickets
+                                </h3>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {activeInnings.fallOfWickets.map((f) => (
+                                    <span
+                                      key={`${f.wicket}-${f.over}`}
+                                      className="rounded-lg border border-line bg-[#070e1c]/60 px-2.5 py-1 text-xs"
+                                    >
+                                      <strong className="text-[#f87171]">
+                                        {f.wicket}-{f.runs}
+                                      </strong>{' '}
+                                      ({f.batter}, {f.over} ov)
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })()
                     )}
                   </div>
                 ) : tab === 'Records' ? (
@@ -2075,36 +2360,209 @@ export default function HomePage() {
                       </h3>
                       {demoHistory?.pastRecords?.length ? (
                         <div className="divide-y divide-line rounded-xl border border-line bg-[#070e1c]/40">
-                          {demoHistory.pastRecords.map((rec) => (
-                            <div
-                              key={rec.id}
-                              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5"
-                            >
-                              <div>
-                                <p className="font-semibold text-ink">
-                                  {rec.eventType === 'match_completed'
-                                    ? 'Match Completed'
-                                    : rec.reset
-                                      ? 'Demo Match Restarted'
-                                      : `Innings 1 Completed → Target ${rec.target ?? '—'}`}
-                                </p>
-                                <p className="text-xs text-muted">
-                                  {rec.eventType === 'match_completed'
-                                    ? `Final chase: ${rec.finalRuns ?? 0}/${rec.finalWickets ?? 0} (Target ${rec.target ?? '—'})`
-                                    : rec.reset
-                                      ? `Next: ${rec.battingTeam ?? '—'} vs ${rec.bowlingTeam ?? '—'}`
-                                      : `${rec.firstInningsScore ?? 0}/${rec.firstInningsWickets ?? 0} · Next: ${rec.battingTeam ?? '—'} batting`}
-                                </p>
+                          {demoHistory.pastRecords.map((rec) => {
+                            const isOpen = expandedPastId === rec.id
+                            return (
+                              <div key={rec.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleTogglePastRecord(rec.id)}
+                                  className="flex w-full flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-[#132038]/60"
+                                >
+                                  <div>
+                                    <p className="font-semibold text-ink">
+                                      {rec.eventType === 'match_completed'
+                                        ? 'Match Completed'
+                                        : rec.reset
+                                          ? 'Demo Match Restarted'
+                                          : `Innings 1 Completed → Target ${rec.target ?? '—'}`}
+                                    </p>
+                                    <p className="text-xs text-muted">
+                                      {rec.eventType === 'match_completed'
+                                        ? `Final chase: ${rec.finalRuns ?? 0}/${rec.finalWickets ?? 0} (Target ${rec.target ?? '—'})`
+                                        : rec.reset
+                                          ? `Next: ${rec.battingTeam ?? '—'} vs ${rec.bowlingTeam ?? '—'}`
+                                          : `${rec.firstInningsScore ?? 0}/${rec.firstInningsWickets ?? 0} · Next: ${rec.battingTeam ?? '—'} batting`}
+                                    </p>
+                                  </div>
+                                  <div className="text-right">
+                                    <span className="block text-xs text-muted">
+                                      {new Date(rec.timestamp).toLocaleString()}
+                                    </span>
+                                    {!rec.reset && (
+                                      <span className="text-[11px] font-bold text-[#38bdf8]">
+                                        {isOpen ? 'Hide details ↑' : 'View details →'}
+                                      </span>
+                                    )}
+                                  </div>
+                                </button>
+
+                                {isOpen && !rec.reset && (
+                                  <div className="space-y-4 border-t border-line bg-[#050914]/70 p-4 text-xs">
+                                    {pastDetailsLoading && (
+                                      <p className="text-muted">Loading match details…</p>
+                                    )}
+                                    {!pastDetailsLoading && pastDetails && (
+                                      <>
+                                        {pastDetails.resultText && (
+                                          <div className="rounded-lg border border-[#f59e0b]/40 bg-[#f59e0b]/15 px-3 py-2 font-bold text-[#fbbf24]">
+                                            Result: {pastDetails.resultText}
+                                            {pastDetails.target !== null
+                                              ? ` · Target ${pastDetails.target}`
+                                              : ''}
+                                          </div>
+                                        )}
+                                        {pastDetails.innings.length === 0 ? (
+                                          <p className="text-muted">
+                                            No per-ball records found for this match snapshot.
+                                          </p>
+                                        ) : (
+                                          pastDetails.innings.map((inn) => (
+                                            <div key={inn.inningsNumber} className="space-y-2.5">
+                                              <p className="font-display text-sm font-bold text-[#fbbf24]">
+                                                Innings {inn.inningsNumber}: {inn.battingTeam}{' '}
+                                                {inn.totalRuns}/{inn.wickets} ({inn.overs} ov, RR{' '}
+                                                {inn.runRate})
+                                              </p>
+                                              <div className="overflow-x-auto rounded-lg border border-line">
+                                                <table className="w-full text-left text-[11px]">
+                                                  <thead className="bg-[#132038] text-muted">
+                                                    <tr>
+                                                      <th className="py-1.5 pr-2 pl-2.5">Batter</th>
+                                                      <th className="px-2 py-1.5">Dismissal</th>
+                                                      <th className="px-1.5 py-1.5 text-right">R</th>
+                                                      <th className="px-1.5 py-1.5 text-right">B</th>
+                                                      <th className="px-1.5 py-1.5 text-right">4s</th>
+                                                      <th className="px-1.5 py-1.5 text-right">6s</th>
+                                                      <th className="py-1.5 pr-2.5 pl-1.5 text-right">
+                                                        SR
+                                                      </th>
+                                                    </tr>
+                                                  </thead>
+                                                  <tbody className="divide-y divide-line">
+                                                    {inn.batters.map((bat) => (
+                                                      <tr key={bat.name}>
+                                                        <td className="py-1.5 pr-2 pl-2.5 font-semibold whitespace-nowrap text-[#f8fafc]">
+                                                          {bat.name}
+                                                        </td>
+                                                        <td className="px-2 py-1.5 text-muted">
+                                                          {bat.dismissal}
+                                                        </td>
+                                                        <td className="px-1.5 py-1.5 text-right font-bold tabular-nums">
+                                                          {bat.runs}
+                                                        </td>
+                                                        <td className="px-1.5 py-1.5 text-right tabular-nums text-muted">
+                                                          {bat.balls}
+                                                        </td>
+                                                        <td className="px-1.5 py-1.5 text-right tabular-nums text-muted">
+                                                          {bat.fours}
+                                                        </td>
+                                                        <td className="px-1.5 py-1.5 text-right tabular-nums text-muted">
+                                                          {bat.sixes}
+                                                        </td>
+                                                        <td className="py-1.5 pr-2.5 pl-1.5 text-right tabular-nums text-muted">
+                                                          {bat.sr}
+                                                        </td>
+                                                      </tr>
+                                                    ))}
+                                                  </tbody>
+                                                </table>
+                                              </div>
+                                              <p className="text-[11px] text-muted">
+                                                Extras: {inn.extras.total} (wd {inn.extras.wides}, nb{' '}
+                                                {inn.extras.noBalls}, b {inn.extras.byes}, lb{' '}
+                                                {inn.extras.legByes})
+                                              </p>
+                                              <div className="overflow-x-auto rounded-lg border border-line">
+                                                <table className="w-full text-left text-[11px]">
+                                                  <thead className="bg-[#132038] text-muted">
+                                                    <tr>
+                                                      <th className="py-1.5 pr-2 pl-2.5">Bowler</th>
+                                                      <th className="px-1.5 py-1.5 text-right">O</th>
+                                                      <th className="px-1.5 py-1.5 text-right">M</th>
+                                                      <th className="px-1.5 py-1.5 text-right">R</th>
+                                                      <th className="px-1.5 py-1.5 text-right">W</th>
+                                                      <th className="py-1.5 pr-2.5 pl-1.5 text-right">
+                                                        ECO
+                                                      </th>
+                                                    </tr>
+                                                  </thead>
+                                                  <tbody className="divide-y divide-line">
+                                                    {inn.bowlers.map((bowl) => (
+                                                      <tr key={bowl.name}>
+                                                        <td className="py-1.5 pr-2 pl-2.5 font-semibold whitespace-nowrap text-[#f8fafc]">
+                                                          {bowl.name}
+                                                        </td>
+                                                        <td className="px-1.5 py-1.5 text-right tabular-nums text-muted">
+                                                          {bowl.overs}
+                                                        </td>
+                                                        <td className="px-1.5 py-1.5 text-right tabular-nums text-muted">
+                                                          {bowl.maidens}
+                                                        </td>
+                                                        <td className="px-1.5 py-1.5 text-right tabular-nums text-muted">
+                                                          {bowl.runs}
+                                                        </td>
+                                                        <td className="px-1.5 py-1.5 text-right font-bold tabular-nums text-[#fbbf24]">
+                                                          {bowl.wickets}
+                                                        </td>
+                                                        <td className="py-1.5 pr-2.5 pl-1.5 text-right tabular-nums text-muted">
+                                                          {bowl.economy}
+                                                        </td>
+                                                      </tr>
+                                                    ))}
+                                                  </tbody>
+                                                </table>
+                                              </div>
+                                              {inn.fallOfWickets.length > 0 && (
+                                                <p className="text-[11px] text-muted">
+                                                  <strong className="text-[#f8fafc]">FOW:</strong>{' '}
+                                                  {inn.fallOfWickets
+                                                    .map(
+                                                      (f) =>
+                                                        `${f.wicket}-${f.runs} (${f.batter}, ${f.over})`,
+                                                    )
+                                                    .join(', ')}
+                                                </p>
+                                              )}
+                                            </div>
+                                          ))
+                                        )}
+                                      </>
+                                    )}
+                                  </div>
+                                )}
                               </div>
-                              <span className="text-xs text-muted">
-                                {new Date(rec.timestamp).toLocaleString()}
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-muted">
+                          No completed innings or matches recorded in PostgreSQL yet.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-bold tracking-wider text-muted uppercase">
+                        Past Fan Chat Messages ({demoHistory?.pastMessages?.length ?? 0})
+                      </h3>
+                      {demoHistory?.pastMessages?.length ? (
+                        <div className="max-h-[260px] divide-y divide-line overflow-y-auto rounded-xl border border-line bg-[#070e1c]/40">
+                          {demoHistory.pastMessages.map((pm) => (
+                            <div key={pm.id} className="flex items-start justify-between gap-2 px-3.5 py-2.5">
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-[#fbbf24]">{pm.userName}</p>
+                                <p className="break-words text-xs text-[#f8fafc]">{pm.text}</p>
+                              </div>
+                              <span className="shrink-0 text-[11px] text-muted">
+                                {new Date(pm.createdAt).toLocaleString()}
                               </span>
                             </div>
                           ))}
                         </div>
                       ) : (
                         <p className="text-xs text-muted">
-                          No completed innings or matches recorded in PostgreSQL yet.
+                          No approved fan chat messages recorded yet.
                         </p>
                       )}
                     </div>

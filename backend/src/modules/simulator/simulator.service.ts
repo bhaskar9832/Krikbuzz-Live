@@ -11,6 +11,7 @@ import {
   generateSituationAwareDelivery,
 } from '../simulation/delivery.generator.js';
 import { generateBallCommentaryWithGemini } from '../../services/gemini.service.js';
+import { getNextStrikerAndBowler } from '../simulation/rosters.js';
 import {
   lockOverPredictions,
   settleOverPredictions,
@@ -170,7 +171,31 @@ export async function simulateNextBall(matchId: string) {
       extraType: proposed.extraType,
       isWicket: proposed.isWicket,
     };
-    const fallbackCommentary = buildDeliveryCommentary(proposed, 'Striker', 'Bowler');
+    const lastInningsBoundary =
+      matchId === 'demo'
+        ? await tx.outboxEvent.findFirst({
+            where: { aggregateId: matchId, eventType: 'innings_change' },
+            orderBy: { createdAt: 'desc' },
+            select: { createdAt: true },
+          })
+        : null;
+
+    const inningsBalls = await tx.ball.findMany({
+      where: {
+        matchId,
+        innings: match.currentInnings,
+        ...(lastInningsBoundary ? { createdAt: { gt: lastInningsBoundary.createdAt } } : {}),
+      },
+      orderBy: { seq: 'asc' },
+    });
+
+    const { striker, bowler } = getNextStrikerAndBowler(
+      inningsBalls,
+      match.battingTeam,
+      match.bowlingTeam,
+    );
+
+    const fallbackCommentary = buildDeliveryCommentary(proposed, striker, bowler);
     const outcome = applyDeliveryToMatchState(
       {
         totalRuns: match.totalRuns,
@@ -189,8 +214,8 @@ export async function simulateNextBall(matchId: string) {
         innings: match.currentInnings,
         overNumber: outcome.overNumber,
         ballInOver: outcome.ballInOver,
-        batterId: 'batter-1',
-        bowlerId: 'bowler-1',
+        batterId: striker,
+        bowlerId: bowler,
         batsmanRuns: delivery.batsmanRuns,
         extras: delivery.extras,
         extraType: delivery.extraType,
@@ -276,6 +301,8 @@ export async function simulateNextBall(matchId: string) {
       isWicket: ball.isWicket,
       isWide: ball.extraType === 'wide',
       extraType: ball.extraType,
+      batter: ball.batterId,
+      bowler: ball.bowlerId,
       commentary: fallbackCommentary,
       timestamp: ball.createdAt.toISOString(),
     };

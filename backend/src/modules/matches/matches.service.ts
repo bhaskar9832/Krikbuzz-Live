@@ -8,6 +8,7 @@ interface BallWithCommentary {
   overNumber: number;
   ballInOver: number;
   batterId: string;
+  bowlerId: string;
   totalRuns: number;
   isWicket: boolean;
   extraType: string | null;
@@ -27,6 +28,7 @@ export function serializeBall(b: BallWithCommentary) {
     isWide: b.extraType === 'wide',
     extraType: b.extraType,
     batter: b.batterId,
+    bowler: b.bowlerId,
     commentary: b.commentary?.text ?? undefined,
     timestamp: b.createdAt.toISOString(),
   };
