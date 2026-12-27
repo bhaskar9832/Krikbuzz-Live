@@ -6,13 +6,31 @@ export interface ModerationResult {
 }
 
 const GEMINI_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+  `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(env.GEMINI_MODEL)}:generateContent`;
 
-const DEV_BLOCKLIST = /\b(fuck|shit|bitch|asshole|bastard|idiot|stupid|scam)\b/i;
+const DEV_BLOCKLIST = /\b(fuck|shit|bitch|asshole|bastard|idiot|stupid|scam|slut|whore|rape|kill yourself|kys|moron|retard|loser)\b/i;
 
-function devFallbackModeration(text: string): ModerationResult {
+// Cooldown after 429/403 so a free-tier quota limit stops hammering Gemini.
+const GEMINI_COOLDOWN_MS = 10 * 60 * 1000;
+let geminiCooldownUntil = 0;
+
+function isGeminiInCooldown(): boolean {
+  return Date.now() < geminiCooldownUntil;
+}
+
+function tripGeminiCooldown(status: number) {
+  if (status === 429 || status === 403 || status === 401) {
+    geminiCooldownUntil = Date.now() + GEMINI_COOLDOWN_MS;
+    console.warn(`Gemini cooldown active for ${GEMINI_COOLDOWN_MS / 60000}m after HTTP ${status}`);
+  }
+}
+
+function fallbackModeration(text: string): ModerationResult {
   if (/(https?:\/\/|www\.)/i.test(text)) {
     return { allowed: false, reason: 'Links are not allowed in chat.' };
+  }
+  if (/(.)\1{7,}/.test(text)) {
+    return { allowed: false, reason: 'Spam messages are not allowed.' };
   }
   if (DEV_BLOCKLIST.test(text)) {
     return { allowed: false, reason: 'Message contains inappropriate language.' };
@@ -21,11 +39,12 @@ function devFallbackModeration(text: string): ModerationResult {
 }
 
 export async function moderateChatMessage(text: string): Promise<ModerationResult> {
-  if (!env.GEMINI_API_KEY || env.GEMINI_API_KEY === 'your-gemini-api-key-here') {
-    if (env.NODE_ENV === 'development') {
-      return devFallbackModeration(text);
-    }
-    throw new Error('Moderation provider is not configured');
+  if (
+    !env.GEMINI_API_KEY ||
+    env.GEMINI_API_KEY === 'your-gemini-api-key-here' ||
+    isGeminiInCooldown()
+  ) {
+    return fallbackModeration(text);
   }
 
   const prompt = [
@@ -51,7 +70,8 @@ export async function moderateChatMessage(text: string): Promise<ModerationResul
     if (!response.ok) {
       const errBody = await response.text().catch(() => '');
       console.error('Gemini moderation error:', response.status, errBody);
-      throw new Error(`Moderation provider error (${response.status})`);
+      tripGeminiCooldown(response.status);
+      return fallbackModeration(text);
     }
 
     const data = (await response.json()) as {
@@ -70,11 +90,8 @@ export async function moderateChatMessage(text: string): Promise<ModerationResul
       reason: parsed.reason ?? null,
     };
   } catch (err) {
-    if (env.NODE_ENV === 'development') {
-      console.warn('Using development fallback moderation:', err instanceof Error ? err.message : err);
-      return devFallbackModeration(text);
-    }
-    throw err;
+    console.warn('Using fallback moderation:', err instanceof Error ? err.message : err);
+    return fallbackModeration(text);
   }
 }
 
@@ -112,7 +129,11 @@ export async function answerMatchQuestion(
   question: string,
   facts: MatchFacts,
 ): Promise<string> {
-  if (!env.GEMINI_API_KEY || env.GEMINI_API_KEY === 'your-gemini-api-key-here') {
+  if (
+    !env.GEMINI_API_KEY ||
+    env.GEMINI_API_KEY === 'your-gemini-api-key-here' ||
+    isGeminiInCooldown()
+  ) {
     return fallbackMatchAnswer(question, facts);
   }
 
@@ -138,6 +159,7 @@ export async function answerMatchQuestion(
     );
 
     if (!response.ok) {
+      tripGeminiCooldown(response.status);
       throw new Error(`Gemini Q&A error (${response.status})`);
     }
 
@@ -164,7 +186,19 @@ export async function generateBallCommentaryWithGemini(input: {
   wickets: number;
   fallback: string;
 }): Promise<string> {
-  if (!env.GEMINI_API_KEY || env.GEMINI_API_KEY === 'your-gemini-api-key-here') {
+  if (
+    env.GEMINI_COMMENTARY_MODE === 'off' ||
+    !env.GEMINI_API_KEY ||
+    env.GEMINI_API_KEY === 'your-gemini-api-key-here' ||
+    isGeminiInCooldown()
+  ) {
+    return input.fallback;
+  }
+  if (
+    env.GEMINI_COMMENTARY_MODE === 'highlights' &&
+    !input.isWicket &&
+    input.runs < 4
+  ) {
     return input.fallback;
   }
 
@@ -191,7 +225,10 @@ export async function generateBallCommentaryWithGemini(input: {
     );
     clearTimeout(timeout);
 
-    if (!response.ok) return input.fallback;
+    if (!response.ok) {
+      tripGeminiCooldown(response.status);
+      return input.fallback;
+    }
     const data = (await response.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };

@@ -30,8 +30,8 @@ Krickbazz Live separates two independent match modes behind one unified backend 
 - **Live Match Centre:** Real-time scoreboard, current over tracker, ball-by-ball commentary, innings transitions, and match status badges (`LIVE`, `ON HOLD` with reason banner, `UPCOMING`, `COMPLETED`).
 - **Zero-Missed-Ball Reconnection:** Clients track `lastSeq` and reconnect to `/ws?matchId=<id>&since=<lastSeq>`; the server buffers live events while replaying missed deliveries from PostgreSQL.
 - **Over Predictions & Leaderboard:** Users predict `0-5`, `6-10`, or `11+` runs per over (locked once the over begins), with idempotent settlement (`10 / 3 / 0` pts) and live rankings.
-- **Moderated Fan Chat:** Redis rate limiting (`5 msgs / 10s`) plus Gemini 2.5 Flash moderation (`429` / `422` / `503`), persisted to PostgreSQL and broadcast over WebSockets.
-- **Grounded AI Match Assistant (*Ask the Match*):** Fetches verified PostgreSQL match state and recent deliveries before calling Gemini 2.5 Flash so answers stay strictly grounded.
+- **Moderated Fan Chat:** Redis rate limiting (`5 msgs / 10s`) plus Gemini 3.5 Flash-Lite moderation (`429` / `422` / `503`), persisted to PostgreSQL and broadcast over WebSockets.
+- **Grounded AI Match Assistant (*Ask the Match*):** Fetches verified PostgreSQL match state and recent deliveries before calling Gemini 3.5 Flash-Lite so answers stay strictly grounded.
 - **Async AI Commentary:** Demo match deliveries commit immediately with fallback commentary; Gemini upgrades commentary asynchronously post-commit without blocking live scores.
 - **Real Match Feeds & 5-Day Auto-Scheduler:** Date-grouped 3-column schedule lists for **Live**, **Upcoming**, and **Recent** fixtures, full batting/bowling scorecards, real series/fixture records, and an automatic 6-hour background scheduler for the next 5 days.
 - **Flags, Official Logos & Emblems:** Crisp vector SVG flags (`flagcdn.com`) for 100+ ICC Full & Associate nations, official API team logos for franchise/domestic clubs, and branded team emblems.
@@ -45,7 +45,7 @@ Krickbazz Live separates two independent match modes behind one unified backend 
 - **Backend:** Node.js 22, Express 4, TypeScript (`NodeNext`), `ws`, Zod, Pino, Helmet, CORS, bcryptjs, JWT
 - **Database:** PostgreSQL 16 with Prisma ORM (`backend/prisma/schema.prisma`)
 - **Cache, Locks & Pub/Sub:** Redis 7 (`ioredis`)
-- **AI:** Google Gemini 2.5 Flash (server-side REST)
+- **AI:** Google Gemini 3.5 Flash-Lite (server-side REST)
 - **External Cricket Data:** CricketData.org API (server-side only)
 - **Infrastructure:** Docker, Docker Compose, NGINX 1.27 Alpine
 
@@ -132,7 +132,7 @@ flowchart TD
 
     subgraph External["External APIs (Server-Side Only)"]
         CricAPI["CricketData.org API"]
-        Gemini["Google Gemini 2.5 Flash"]
+        Gemini["Google Gemini 3.5 Flash-Lite"]
     end
 
     Express --> PG
@@ -320,7 +320,7 @@ cd frontend && npm run typecheck && npm run build
 
 | Area | Model / Tool | Purpose & Guardrails |
 | --- | --- | --- |
-| **Chat Moderation** | Google Gemini 2.5 Flash | Strict JSON classification (`{ allowed, reason }`), Redis 5/10s rate limit before AI call, fail-closed (`503`) in production, dev fallback locally. |
-| **Ask the Match** | Google Gemini 2.5 Flash | Queries verified PostgreSQL match state + last 6 deliveries first; strictly forbids inventing stats; deterministic fallback when unavailable. |
-| **Demo Commentary** | Google Gemini 2.5 Flash | Post-commit async commentary (`1.5s` timeout) stored in `commentaries` and broadcast over Redis/WS without blocking scoring. |
+| **Chat Moderation** | Google Gemini 3.5 Flash-Lite | Strict JSON classification (`{ allowed, reason }`), Redis 5/10s rate limit before AI call, fail-closed (`503`) in production, dev fallback locally. |
+| **Ask the Match** | Google Gemini 3.5 Flash-Lite | Queries verified PostgreSQL match state + last 6 deliveries first; strictly forbids inventing stats; deterministic fallback when unavailable. |
+| **Demo Commentary** | Google Gemini 3.5 Flash-Lite | Post-commit async commentary (`1.5s` timeout) stored in `commentaries` and broadcast over Redis/WS without blocking scoring. |
 | **Development** | Figma Make & Antigravity AI | Initial UI export, API/WS wiring, rules engine, documentation, and NGINX/Docker deployment configuration. |
